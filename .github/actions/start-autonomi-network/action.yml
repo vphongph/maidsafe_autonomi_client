@@ -1,0 +1,151 @@
+name: 'Start local Autonomi network'
+description: 'Download binaries and start local Autonomi network'
+author: 'MaidSafe'
+
+branding:
+  icon: 'play'
+  color: 'green'
+
+inputs:
+  node-count:
+    description: 'Number of nodes to start'
+    required: false
+    default: '25'
+
+  rewards-address:
+    description: 'EVM address for rewards'
+    required: false
+    default: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install foundry/anvil (Linux running with ACT)
+      if: runner.os == 'Linux' && env.ACT == 'true'
+      shell: bash
+      run: |
+        echo "🔧 Installing anvil on Linux running with ACT..."
+
+        FOUNDRY_URL="https://github.com/foundry-rs/foundry/releases/download/stable/foundry_stable_linux_amd64.tar.gz"
+        echo "Downloading from: $FOUNDRY_URL"
+        
+        curl --retry 5 --retry-all-errors -L "$FOUNDRY_URL" -o foundry.tar.gz
+        
+        mkdir -p "$HOME/.foundry/bin"
+        tar -xzf foundry.tar.gz -C "$HOME/.foundry/bin/"
+        chmod +x "$HOME/.foundry/bin/"*
+
+        # export for current step, GITHUB_PATH for subsequent steps.
+        export PATH="$HOME/.foundry/bin:$PATH"
+        echo "$HOME/.foundry/bin" >> $GITHUB_PATH
+
+    - name: Install foundry/anvil (Linux/macOS)
+      if: (runner.os == 'Linux' && env.ACT == 'false') || runner.os == 'macOS'
+      shell: bash
+      run: |
+        echo "🔧 Installing anvil on Linux/macOS..."
+
+        curl --retry 5 --retry-all-errors -L https://foundry.paradigm.xyz | bash
+        
+        # export for current step, GITHUB_PATH for subsequent steps.
+        export PATH="$HOME/.foundry/bin:$PATH"
+        echo "$HOME/.foundry/bin" >> $GITHUB_PATH
+        
+        foundryup
+  
+    - name: Check access to anvil
+      if: runner.os == 'Linux' || runner.os == 'macOS'
+      shell: bash
+      run: |
+        if anvil --version; then
+          echo "✅ anvil found"
+        else
+          echo "❌ anvil not found"
+          exit 1
+        fi
+
+    - name: Install Autonomi binaries (Linux/macOS)
+      if: runner.os == 'Linux' || runner.os == 'macOS'
+      shell: bash
+      run: |
+        echo "🔧 Installing Autonomi binaries on Linux/macOS..."
+
+        VERSION=$(curl -s --retry 5 --retry-all-errors -L https://api.github.com/repos/maidsafe/autonomi/releases/latest | jq -r .tag_name)
+        echo "Latest stable version: $VERSION"
+
+        VERSION_NUM="${VERSION#stable-}"
+        
+        if [ "$RUNNER_OS" = "Linux" ]; then
+          AUTONOMI_PLATFORM="x86_64-unknown-linux-musl"
+        elif [ "$RUNNER_OS" = "macOS" ]; then
+          AUTONOMI_PLATFORM="aarch64-apple-darwin"
+        fi
+        
+        DOWNLOAD_URL="https://github.com/maidsafe/autonomi/releases/download/${VERSION}/${VERSION_NUM}.autonomi.${AUTONOMI_PLATFORM}.zip"
+
+        echo "Downloading from: $DOWNLOAD_URL"
+        curl --retry 5 --retry-all-errors -L "$DOWNLOAD_URL" -o autonomi-binaries.zip
+
+        mkdir -p ./bins
+        unzip -o -j autonomi-binaries.zip "antnode" "antctl" "evm-testnet" -d ./bins/
+        chmod +x ./bins/*
+
+        # Add to PATH: GITHUB_PATH for subsequent steps, export for current step
+        export PATH="$PWD/bins:$PATH"
+        echo "$PWD/bins" >> $GITHUB_PATH
+
+        if antnode --version; then
+          echo "✅ antnode found"
+        else
+          echo "❌ antnode not found"
+          exit 1
+        fi
+
+        if antctl --version; then
+          echo "✅ antctl found"
+        else
+          echo "❌ antctl not found"
+          exit 1
+        fi
+
+        if evm-testnet --version; then
+          echo "✅ evm-testnet found"
+        else
+          echo "❌ evm-testnet not found"
+          exit 1
+        fi
+
+    - name: Start local Autonomi network and check network status (Linux/macOS)
+      if: runner.os == 'Linux' || runner.os == 'macOS'
+      shell: bash
+      run: |
+        echo "🚀 Starting local Autonomi network on Linux/macOS..."
+
+        # Start EVM testnet in background
+        echo "Starting EVM testnet..."
+        evm-testnet > evm_output.log 2>&1 &
+        
+        echo "⏳ Waiting for EVM testnet to settle..."
+        sleep 10
+
+        # Extract SECRET_KEY from evm-testnet output
+        SECRET_KEY=$(grep -oE "0x[a-f0-9]{64}" evm_output.log | head -1)
+        if [ -z "$SECRET_KEY" ]; then
+          echo "❌ ERROR: Could not extract SECRET_KEY from evm-testnet output"
+          exit 1
+        fi
+        
+        echo "SECRET_KEY=$SECRET_KEY" >> $GITHUB_ENV
+        echo "Extracted SECRET_KEY: $SECRET_KEY"
+
+        echo "Starting Autonomi network with ${{ inputs.node-count }} nodes..."
+        export ANT_LOG=v
+
+        # Start local Autonomi network
+        antctl local run --count ${{ inputs.node-count }} --node-path $(which antnode) --rewards-address ${{ inputs.rewards-address }} evm-local
+
+        echo "⏳ Waiting for Autonomi network to settle..."
+        sleep 10
+
+        echo "🔍 Checking network status..."
+        antctl local status

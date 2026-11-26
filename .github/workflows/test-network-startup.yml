@@ -1,0 +1,223 @@
+name: Test Network Startup
+
+# Manual trigger for testing
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Platform to test (or leave empty for all)'
+        required: false
+        default: ''
+        type: choice
+        options:
+          - ''
+          - 'ubuntu-latest'
+          - 'macos-latest'
+          - 'windows-latest'
+
+jobs:
+  test-network-startup:
+    name: "Test Network Startup (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        os: ${{ github.event.inputs.platform && fromJson(format('["{0}"]', github.event.inputs.platform)) || fromJson('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+
+    steps:
+      - name: Checkout autonomi_client repo
+        uses: actions/checkout@v4
+
+      - name: Start Autonomi Network using our cross-platform action
+        id: start-network
+        uses: maidsafe/autonomi-actions/spawn-autonomi-network@v1
+        with:
+          autonomi-version: 'stable-2025.7.1.3'
+          node-count: '25'
+          enable-evm: 'true'
+          rewards-address: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266'  # Same as your alias
+
+      - name: Wait and verify network
+        shell: bash
+        run: |
+          echo "🕐 Waiting 10 seconds for network to stabilize..."
+          sleep 10
+
+          echo "📊 Network Status Summary:"
+          echo "========================="
+          echo "Platform: ${{ runner.os }}"
+          echo "Peer Address: ${{ steps.start-network.outputs.peer-address }}"
+          echo "Network Status: ${{ steps.start-network.outputs.network-status }}"
+          echo "ANT_PEERS: $ANT_PEERS"
+          echo "SECRET_KEY: ${SECRET_KEY:0:10}... (truncated)"
+          echo "EVM_NETWORK: $EVM_NETWORK"
+
+          # Verify network is actually running
+          if [[ "${{ steps.start-network.outputs.network-status }}" == "running" ]]; then
+            echo "✅ Network startup test PASSED"
+          else
+            echo "❌ Network startup test FAILED"
+            exit 1
+          fi
+
+      - name: Test basic connectivity (reproduce your local test pattern)
+        shell: bash
+        run: |
+          echo "🧪 Testing basic network connectivity..."
+
+          # Platform-specific binary names
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            ANTCTL_BIN="antctl.exe"
+            ANT_BIN="ant.exe"
+          else
+            ANTCTL_BIN="antctl"
+            ANT_BIN="ant"
+          fi
+
+          # Test antctl status (equivalent to what you'd do locally)
+          echo "Running: $ANTCTL_BIN local status"
+          if $ANTCTL_BIN local status; then
+            echo "✅ antctl status check passed"
+          else
+            echo "❌ antctl status check failed"
+            exit 1
+          fi
+
+          # Test that we can see the peer address
+          if [[ -n "$ANT_PEERS" ]]; then
+            echo "✅ ANT_PEERS is set correctly: $ANT_PEERS"
+          else
+            echo "❌ ANT_PEERS is not set"
+            exit 1
+          fi
+
+          # Test that EVM is running (if enabled)
+          if [[ -n "$SECRET_KEY" ]]; then
+            echo "✅ SECRET_KEY is set (EVM testnet running)"
+          else
+            echo "❌ SECRET_KEY is not set (EVM testnet issue)"
+            exit 1
+          fi
+
+      - name: Cleanup Network
+        if: always()
+        uses: maidsafe/autonomi-actions/cleanup-autonomi-network@v1
+        with:
+          upload-logs: ${{ failure() }}  # Only upload logs on failure
+          keep-directories: 'false'
+
+  # Alternative job that builds from source (closer to your local workflow)
+  test-network-from-source:
+    name: "Test Network From Source (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]  # Start with Unix-like only
+      fail-fast: false
+
+    steps:
+      - name: Checkout autonomi main repo
+        uses: actions/checkout@v4
+        with:
+          repository: 'maidsafe/autonomi'
+          ref: 'stable-2025.7.1.3'
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Foundry (for EVM)
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: nightly
+
+      - name: Build required binaries
+        run: |
+          echo "🔨 Building binaries (like your local setup)..."
+          cargo build --release --bin evm-testnet --bin antctl --bin antnode
+        timeout-minutes: 25
+
+      - name: Reproduce your retestnet alias exactly
+        shell: bash
+        run: |
+          echo "🚀 Reproducing your retestnet alias workflow..."
+
+          # Platform-specific cleanup (equivalent to cleanup_autonomi)
+          case "${{ runner.os }}" in
+            "macOS")
+              AUTONOMI_DIR="$HOME/Library/Application Support/autonomi"
+              ;;
+            "Linux")
+              AUTONOMI_DIR="$HOME/.local/share/autonomi"
+              ;;
+          esac
+
+          echo "Cleaning autonomi directory: $AUTONOMI_DIR"
+          rm -rf "$AUTONOMI_DIR" || echo "Directory didn't exist"
+
+          # Start EVM testnet in background (like your alias)
+          echo "Starting EVM testnet..."
+          ./target/release/evm-testnet > evm_output.log 2>&1 &
+          EVM_PID=$!
+          echo "EVM_PID=$EVM_PID" >> $GITHUB_ENV
+
+          # Wait for EVM to start
+          sleep 5
+
+          # Start Autonomi network (like your alias)
+          echo "Starting Autonomi network..."
+          ./target/release/antctl local run --build --rewards-address=0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
+
+          echo "✅ Network started successfully (reproducing your local workflow)"
+
+      - name: Wait and verify (like your local test)
+        shell: bash
+        run: |
+          echo "🕐 Waiting 10 seconds..."
+          sleep 10
+
+          echo "🔍 Checking network status..."
+          ./target/release/antctl local status
+
+          # Check if registry file exists (like what your local setup creates)
+          case "${{ runner.os }}" in
+            "macOS")
+              REGISTRY_FILE="$HOME/Library/Application Support/autonomi/local_node_registry.json"
+              ;;
+            "Linux")
+              REGISTRY_FILE="$HOME/.local/share/autonomi/local_node_registry.json"
+              ;;
+          esac
+
+          if [[ -f "$REGISTRY_FILE" ]]; then
+            echo "✅ Registry file created: $REGISTRY_FILE"
+            echo "Registry contents:"
+            cat "$REGISTRY_FILE" | head -20
+          else
+            echo "❌ Registry file not found at: $REGISTRY_FILE"
+            exit 1
+          fi
+
+          echo "✅ Source build test PASSED"
+
+      - name: Manual cleanup (like your local killall)
+        if: always()
+        shell: bash
+        run: |
+          echo "🧹 Manual cleanup (reproducing your local killall)..."
+
+          # Kill processes (like your trap in the alias)
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            pkill -f "evm-testnet" || echo "No evm-testnet processes"
+            pkill -f "anvil" || echo "No anvil processes"
+            pkill -f "antnode" || echo "No antnode processes"
+          elif [[ "${{ runner.os }}" == "macOS" ]]; then
+            pkill -f "evm-testnet" || echo "No evm-testnet processes"
+            pkill -f "anvil" || echo "No anvil processes"
+            pkill -f "antnode" || echo "No antnode processes"
+          fi
+
+          echo "✅ Manual cleanup completed"

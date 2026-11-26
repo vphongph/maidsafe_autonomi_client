@@ -4,16 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Core Project Overview
 
-This repository contains the Autonomi client components extracted from the main Autonomi monorepo:
+The Autonomi Network is a fully autonomous data and communications network - critical infrastructure of the next web, assembled from everyday devices and owned by us all. The project consists of multiple interconnected Rust crates in a workspace structure that provides:
 
-- **autonomi**: Main client API library with high-level data operations
-- **ant-cli**: Command-line interface for end users  
-- **autonomi-nodejs**: Node.js bindings for the client API
-
-The Autonomi Network is a fully autonomous data and communications network providing:
 - **Lifetime Storage**: One-time payment for permanent data storage
 - **Private by Design**: Multilayered encryption and self-encryption
+- **Blockchainless Data**: No traditional consensus mechanism required
 - **Decentralized Infrastructure**: Built from everyday devices forming a peer-to-peer network
+- **Content-Addressable Storage**: Uses Kademlia DHT and libp2p
+- **Client APIs**: Multiple interfaces including CLI, Python bindings, and Node.js bindings
 
 For comprehensive documentation, visit: https://docs.autonomi.com/
 
@@ -24,8 +22,17 @@ For comprehensive documentation, visit: https://docs.autonomi.com/
 # Build all workspace members
 cargo build --release
 
-# Run unit tests for the autonomi library
-cargo test --package autonomi --lib
+# Run unit tests (specific packages as they require different setups)
+cargo test --release --package autonomi --lib
+cargo test --release --package ant-bootstrap
+cargo test --release --package ant-node --lib
+cargo test --release --package node-launchpad
+cargo test --release --package ant-networking --features="open-metrics"
+cargo test --release --package ant-protocol
+cargo test --release --package ant-logging
+
+# Run E2E tests (requires local network setup)
+cargo test --package autonomi --tests
 
 # Check code formatting
 cargo fmt --all -- --check
@@ -37,59 +44,84 @@ cargo clippy --all-targets --all-features -- -Dwarnings
 RUSTDOCFLAGS="--deny=warnings" cargo doc --no-deps --workspace
 ```
 
-### Client Usage
+### Local Network Development
 ```bash
-# Build the CLI
-cargo build --release --bin ant
+# Start local EVM testnet (required for payments)
+cargo run --bin evm-testnet
 
-# Upload files (requires SECRET_KEY environment variable and running network)
-SECRET_KEY=<YOUR_EVM_SECRET_KEY> ./target/release/ant --local file upload <path>
+# Create local test network with 25 nodes
+cargo run --bin antctl -- local run --build --clean --rewards-address <YOUR_ETHEREUM_ADDRESS>
+
+# Check node status
+cargo run --bin antctl -- status
+
+# Upload files (requires SECRET_KEY environment variable)
+SECRET_KEY=<YOUR_EVM_SECRET_KEY> cargo run --bin ant -- --local file upload <path>
 
 # Download files
-./target/release/ant --local file download <addr> <dest_path>
+cargo run --bin ant -- --local file download <addr> <dest_path>
+
+# Tear down network
+cargo run --bin antctl -- local kill
 ```
 
-### Node.js Development
+### Binary Builds
 ```bash
-# Build Node.js bindings
-cd autonomi-nodejs
-npm install
-npm run build
+# Build release binaries using justfile
+just build-release-artifacts <architecture>
 
-# Run Node.js tests
-npm test
+# Supported architectures: x86_64-pc-windows-msvc, x86_64-apple-darwin, 
+# aarch64-apple-darwin, x86_64-unknown-linux-musl, arm-unknown-linux-musleabi,
+# armv7-unknown-linux-musleabihf, aarch64-unknown-linux-musl
 ```
 
 ## Workspace Architecture
 
-### Core Components
-- **autonomi**: Main client API library that handles data operations, payments, and networking
-- **ant-cli**: Command-line interface that wraps the autonomi library for end users
-- **autonomi-nodejs**: Node.js bindings using napi-rs for JavaScript/TypeScript integration
+### Core Node Components
+- **ant-node**: The backbone node implementation that stores data and validates transactions
+- **ant-networking**: P2P networking layer built on libp2p with Kademlia DHT
+- **ant-protocol**: Network protocol definitions and message types
+- **ant-node-manager**: Tools for managing local networks and node processes
+
+### Client Components  
+- **autonomi**: Main client API library with high-level data operations
+- **ant-cli**: Command-line interface for end users
+- **nodejs**: Node.js bindings for the client API
+- **autonomi/python**: Python bindings for the client API
+
+### Supporting Components
+- **ant-bootstrap**: Network bootstrap peer discovery and caching
+- **ant-logging**: Centralized logging infrastructure using tracing
+- **ant-metrics**: OpenMetrics exporter for monitoring and observability
+- **evmlib**: EVM blockchain integration for payments
+- **ant-evm**: Payment processing and blockchain interaction
+
+### Development Tools
+- **node-launchpad**: TUI application for managing nodes
+- **nat-detection**: NAT traversal and network connectivity detection
+- **test-utils**: Shared testing utilities across the workspace
 
 ## Key Development Patterns
 
-### Dependencies
-This repository depends on several components from the main Autonomi repository:
-- `ant-bootstrap`: Network bootstrap peer discovery
-- `ant-evm`: Payment processing and blockchain integration  
-- `ant-protocol`: Network protocol definitions
-- `evmlib`: EVM blockchain integration
-- `ant-logging`: Centralized logging infrastructure
-- `test-utils`: Shared testing utilities
-
-These are pulled in as git dependencies from the main repository.
+### Testing Strategy
+- Unit tests are run per package due to different requirements and network dependencies
+- E2E tests require a running local network (set up via antctl local run)
+- Integration tests use the ant-local-testnet-action for GitHub Actions
+- Churn tests simulate network instability and node restarts
 
 ### Payment System Integration
 All data operations require EVM payments. When developing:
+- Use the local EVM testnet for development (`cargo run --bin evm-testnet`)
 - Set SECRET_KEY environment variable for client operations
-- Payments are handled through the ant-evm and evmlib crates
-- A running network with EVM testnet is required for integration testing
+- Payments are handled through the evmlib crate
 
-### Testing Strategy
-- Unit tests focus on the autonomi library components
-- Integration tests require a running local network
-- Node.js tests are run separately within the autonomi-nodejs directory
+### Network Architecture
+- Nodes form a Kademlia DHT for routing and data location
+- Data is stored as encrypted records inside each node
+- There are multiple data types that are supported natively
+- QUIC is the primary transport protocol
+- Initial network bootstrapping happens by dialing the bootstrap peers from ant-bootstrap
+- Periodic network discovery happens on the nodes to keeps the peers in the RT fresh
 
 ### Code Quality Standards
 - All code must pass clippy with no warnings (`-Dwarnings`)
@@ -101,4 +133,21 @@ All data operations require EVM payments. When developing:
 - Main development happens on the `main` branch
 - PRs should target `main`
 - Use Conventional Commits specification for commit messages
-- Release process should be coordinated with main Autonomi repository
+- Release process is automated via CI/CD
+- Building for production should use the `stable` branch
+
+# Good coding practice
+- Always compile after writing Rust code. If there are errors, fix them! If there are warnings, fix them!
+
+- Always compile after writing code for the Python bindings written in Rust. But in this case the compilation process is different. Use uv and maturin, you must activate the venv (source autonomi/.venv/bin/activate) and compile using maturin develop --uv.
+
+- Always play safe, investigate the proofs and read carefully the code you need to have the best context, no assumptions out of nowhere!
+
+- Don't be a DUMB SHIT!
+
+- Produce production code, no unnecessary comments or emojis to talk to me when we are developping or explaination between us. If you put a comment it's for everyone to understand, devs and users.
+
+- Do simple code, code should have maximum 3 indentations, 1 for the function, 1 for a loop or a if, an other one for an additionnal loop or if. You can put more indentations if it's absolutely neccessary but it this case you have to tell it to me and explain it to me, then I will decide if I keep it or find an other solution.
+
+- Always explain in details what you do! Like if you had to teach knowledge to a class of students!
+As always, no assumptions, proofs only! Ask questiona in return if you are not confident in your action!

@@ -1,0 +1,40 @@
+name: 'Cleanup Autonomi Network'
+description: 'Cleans up and kills the Autonomi network'
+author: 'MaidSafe'
+
+branding:
+  icon: 'trash-2'
+  color: 'red'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Clean network (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        echo "🧹 Cleaning up on Linux..."
+        export PATH="$PWD/bins:$PATH"
+
+        antctl local kill || echo "Network already stopped"
+
+        pkill -f "evm-testnet" || echo "No evm-testnet processes"
+        pkill -f "antnode" || echo "No antnode processes"
+        pkill -f "anvil" || echo "No anvil processes"
+
+        echo "Cleanup completed"
+
+    - name: Clean network (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        echo "🧹 Cleaning up on macOS..."
+        export PATH="$PWD/bins:$PATH"
+
+        antctl local kill || echo "Network already stopped"
+
+        pkill -f "evm-testnet" || echo "No evm-testnet processes"
+        pkill -f "antnode" || echo "No antnode processes"
+        pkill -f "anvil" || echo "No anvil processes"
+
+        echo "Cleanup completed"

@@ -1,0 +1,85 @@
+name: Simple Local Network Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-local-network:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout autonomi_client repo
+        uses: actions/checkout@v4
+
+      - name: Cache Rust dependencies
+        # if: env.ACT != 'true'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Start Autonomi Network
+        uses: ./.github/actions/start-autonomi-network
+        with:
+          node-count: 25
+          rewards-address: 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
+
+      - name: Install Rust toolchain
+        if: (runner.os == 'Linux' && env.ACT == 'false') || runner.os == 'macOS'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Rust toolchain (Linux running with ACT)
+        if: runner.os == 'Linux' && env.ACT == 'true'
+        run: |
+          if ! command -v cargo &> /dev/null; then
+            echo "📦 Installing Rust via rustup..."
+            curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            source $HOME/.cargo/env
+            echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+          else
+            echo "✅ Rust already installed: $(cargo --version)"
+          fi
+
+      - name: Build ant CLI from source
+        run: |
+          echo "🔨 Building ant CLI from current repository..."
+          cargo build --release --bin ant
+          echo "✅ ant CLI built successfully"
+          ./target/release/ant --version
+
+      - name: Test CLI operations (Linux)
+        if: runner.os == 'Linux'
+        env:
+          SECRET_KEY: ${{ env.SECRET_KEY }}
+        run: |
+          export PATH="$PWD/bins:$PATH"
+
+          echo "Hello Autonomi Network!" > test-file.txt
+          echo "This is a test file for upload/download verification." >> test-file.txt
+          echo "Generated at: $(date)" >> test-file.txt
+
+          echo "⏳ Testing on Linux with built ant CLI..."
+          cargo run --release --bin ant -- --local file cost test-file.txt
+
+      - name: Test CLI operations (macOS)
+        if: runner.os == 'macOS'
+        env:
+          SECRET_KEY: ${{ env.SECRET_KEY }}
+        run: |
+          export PATH="$PWD/bins:$PATH"
+
+          echo "Hello Autonomi Network!" > test-file.txt
+          echo "This is a test file for upload/download verification." >> test-file.txt
+          echo "Generated at: $(date)" >> test-file.txt
+
+          echo "⏳ Waiting for mDNS peer discovery on macOS..."
+          sleep 15
+
+          echo "⏳ Testing on macOS with built ant CLI..."
+          cargo run --release --bin ant -- --local file cost test-file.txt
+
+      - name: Cleanup Network
+        if: always()
+        uses: ./.github/actions/cleanup-autonomi-network
+
